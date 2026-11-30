@@ -18,7 +18,7 @@ Three form factors share one wire implementation:
 - **kafka-proxy** — the [sidecar](https://github.com/browser-grpc/kafka-proxy)
   that bridges the two.
 
-This repository is a generated export (version v0.49.1).
+This repository is a generated export (version v0.50.0).
 
 ## Use
 
@@ -58,5 +58,12 @@ brokers only for now; SASL/TLS stay on the sidecar path.
 docker build -f docker/kafka-native-ci.Dockerfile -t kafka-native-ci .
 docker run --rm kafka-native-ci
 ```
+
+That runs, against real Apache Kafka **and** Redpanda fixtures:
+`cargo test` for both crates (unit tests plus `Broker` and
+`KafkaService` produce/consume integration tests), the C ABI
+smoke test, and the Python produce/consume e2e. Per-language
+FFI wrapper tests for the other generated languages run in
+the main grpc-over-datachannels repo (`make test-kafka`).
 
 GitHub Actions runs the same image on every push.

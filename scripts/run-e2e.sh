@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
-# Run the kafka-native legs (Rust direct, Rust FFI, C
-# smoke, Python) against a real Apache Kafka broker
-# started here and killed on exit.
+# Run the kafka-native test stack against a real Apache
+# Kafka broker, then a real Redpanda broker, both started
+# here and killed on exit. Per broker: cargo test for
+# both crates (unit tests always; Broker/service
+# integration tests gate on KAFKA_E2E_BROKER, set here
+# after the port check so a silent skip cannot pass),
+# the C ABI smoke, and the Python produce/consume e2e.
+# Builds run on a $TMP copy with the kafka-native
+# dependency path-patched, so this tree is never mutated
+# and the local crate sources are what get tested.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KAFKA_HOME="${KAFKA_HOME:-/opt/kafka}"
+REDPANDA_BIN="${REDPANDA_BIN:-$(command -v redpanda || echo /opt/redpanda/bin/redpanda)}"
 TMP="$(mktemp -d)"
 PIDS=()
 cleanup() {
@@ -51,13 +59,47 @@ EOF
   PIDS+=($!)
   wait_port 127.0.0.1:19092 180 kafka || { tail -20 "$TMP/kafka.log" >&2; return 1; }
 }
+start_redpanda() {
+  local cfg="$TMP/redpanda.yaml" rpk_bin broker_bin
+  rpk_bin="$(dirname "$REDPANDA_BIN")/rpk"
+  [ -x "$rpk_bin" ] || rpk_bin="$(command -v rpk || true)"
+  [ -n "$rpk_bin" ] || { echo "FAIL: rpk not found" >&2; return 1; }
+  broker_bin="$REDPANDA_BIN"
+  [ -x "$(dirname "$REDPANDA_BIN")/../libexec/redpanda" ] && broker_bin="$(dirname "$REDPANDA_BIN")/../libexec/redpanda"
+  mkdir -p "$TMP/rp-data"
+  "$rpk_bin" redpanda config bootstrap --config "$cfg" --self 127.0.0.1 >/dev/null || return 1
+  "$rpk_bin" redpanda config set --config "$cfg" redpanda.data_directory "$TMP/rp-data" >/dev/null || return 1
+  "$rpk_bin" redpanda config set --config "$cfg" redpanda.rpc_server "{address: 127.0.0.1, port: 33145}" >/dev/null || return 1
+  "$rpk_bin" redpanda config set --config "$cfg" redpanda.advertised_rpc_api "{address: 127.0.0.1, port: 33145}" >/dev/null || return 1
+  "$rpk_bin" redpanda config set --config "$cfg" redpanda.admin "[{address: 127.0.0.1, port: 9644}]" >/dev/null || return 1
+  "$rpk_bin" redpanda config set --config "$cfg" redpanda.kafka_api "[{name: internal, address: 127.0.0.1, port: 19095}, {name: external, address: 127.0.0.1, port: 19093}]" >/dev/null || return 1
+  "$rpk_bin" redpanda config set --config "$cfg" redpanda.advertised_kafka_api "[{name: internal, address: 127.0.0.1, port: 19095}, {name: external, address: 127.0.0.1, port: 19093}]" >/dev/null || return 1
+  "$broker_bin" --redpanda-cfg "$cfg" --smp 1 --memory 512M >"$TMP/redpanda.log" 2>&1 &
+  PIDS+=($!)
+  wait_port 127.0.0.1:19093 120 redpanda || { tail -20 "$TMP/redpanda.log" >&2; return 1; }
+}
 FAILED=0
+WORK="$TMP/work"
+mkdir -p "$WORK" && cp -r "$ROOT/crates" "$ROOT/python" "$WORK/" || exit 1
+perl -i -pe 's|^kafka-native = .*|kafka-native = { path = "../kafka-native" }|' "$WORK/crates/kafka-service/Cargo.toml" || exit 1
+rm -f "$WORK/crates/kafka-native/Cargo.lock" "$WORK/crates/kafka-service/Cargo.lock"
+echo "== cargo test, unit only (no broker)"
+(cd "$WORK/crates/kafka-native" && cargo test) || FAILED=1
+(cd "$WORK/crates/kafka-service" && cargo test && cargo build && cp target/debug/libkafka_service.so target/debug/libkafka_native.so) || FAILED=1
+cc -O1 -I"$ROOT/crates/kafka-service/include" "$ROOT/crates/kafka-service/tests/ffi_smoke.c" -L"$WORK/crates/kafka-service/target/debug" -lkafka_native -Wl,-rpath,"$WORK/crates/kafka-service/target/debug" -o "$TMP/ffi_smoke" || FAILED=1
+mkdir -p "$TMP/grpcdc" && cp "$ROOT/python/grpcdc/kafka_native.py" "$ROOT/python/grpcdc/kafka_pb.py" "$TMP/grpcdc/" && touch "$TMP/grpcdc/__init__.py" && cp "$WORK/crates/kafka-service/target/debug/libkafka_native.so" "$TMP/grpcdc/" || FAILED=1
+run_legs() {
+  local broker="$1" label="$2"
+  echo "== cargo test, integration ($label $broker)"
+  (cd "$WORK/crates/kafka-native" && KAFKA_E2E_BROKER="$broker" cargo test --test broker_e2e) || FAILED=1
+  (cd "$WORK/crates/kafka-service" && KAFKA_E2E_BROKER="$broker" cargo test --test service_e2e) || FAILED=1
+  echo "== c ffi smoke ($label)"
+  "$TMP/ffi_smoke" "$broker" || FAILED=1
+  echo "== python native e2e ($label)"
+  (cd "$TMP" && GRPC_DC_KAFKA_NATIVE_LIB="$TMP/grpcdc/libkafka_native.so" python3 "$ROOT/scripts/native_smoke.py" "$broker") || FAILED=1
+}
 start_kafka || exit 1
-echo "== building crates (kafka-native + kafka-service)"
-(cd "$ROOT/crates/kafka-native" && cargo build) || FAILED=1
-(cd "$ROOT/crates/kafka-service" && cargo build && cp target/debug/libkafka_service.so target/debug/libkafka_native.so) || FAILED=1
-echo "== c ffi smoke"
-cc -O1 -I"$ROOT/crates/kafka-service/include" "$ROOT/crates/kafka-service/tests/ffi_smoke.c" -L"$ROOT/crates/kafka-service/target/debug" -lkafka_native -Wl,-rpath,"$ROOT/crates/kafka-service/target/debug" -o "$TMP/ffi_smoke" && "$TMP/ffi_smoke" 127.0.0.1:19092 || FAILED=1
-echo "== python native (apache kafka)"
-mkdir -p "$TMP/grpcdc" && cp "$ROOT/python/grpcdc/kafka_native.py" "$ROOT/python/grpcdc/kafka_pb.py" "$TMP/grpcdc/" && touch "$TMP/grpcdc/__init__.py" && cp "$ROOT/crates/kafka-service/target/debug/libkafka_native.so" "$TMP/grpcdc/" && (cd "$TMP" && GRPC_DC_KAFKA_NATIVE_LIB="$TMP/grpcdc/libkafka_native.so" python3 "$ROOT/scripts/native_smoke.py" 127.0.0.1:19092) || FAILED=1
+run_legs 127.0.0.1:19092 "apache kafka"
+start_redpanda || FAILED=1
+if port_open 127.0.0.1:19093; then run_legs 127.0.0.1:19093 "redpanda"; fi
 exit "$FAILED"
