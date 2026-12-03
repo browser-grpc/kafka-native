@@ -18,7 +18,7 @@ Three form factors share one wire implementation:
 - **kafka-proxy** — the [sidecar](https://github.com/browser-grpc/kafka-proxy)
   that bridges the two.
 
-This repository is a generated export (version v0.50.0).
+This repository is a generated export (version v0.51.0).
 
 ## Use
 
@@ -67,3 +67,7 @@ FFI wrapper tests for the other generated languages run in
 the main grpc-over-datachannels repo (`make test-kafka`).
 
 GitHub Actions runs the same image on every push.
+
+## Support
+
+If this project saves you time, Bitcoin tips help keep it maintained — gratefully accepted at [bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln](bitcoin:bc1qxmuahw98un4e5j84we4yptxncsy83c4pcx3dln).
