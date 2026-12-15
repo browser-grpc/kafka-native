@@ -20,7 +20,7 @@ jobs:
             plat: linux-arm64
             lib: libkafka_native.so
             srclib: libkafka_service.so
-          - runner: macos-latest
+          - runner: macos-15-intel
             plat: darwin-arm64
             lib: libkafka_native.dylib
             srclib: libkafka_service.dylib
@@ -33,10 +33,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           perl -i.bak -pe "s|^kafka-native =.*|kafka-native = { path = \"../kafka-native\" }|" crates/kafka-service/Cargo.toml
+          if [ "$(uname)" = Darwin ]; then
+            export CARGO_BUILD_TARGET=aarch64-apple-darwin
+            rustup target add "$CARGO_BUILD_TARGET"
+          fi
           (cd crates/kafka-service && cargo build --release)
+          LIB=crates/kafka-service/target/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}release/${{ matrix.srclib }}
+          if [ "$(uname)" = Darwin ]; then lipo "$LIB" -verify_arch arm64; fi
           VER=$(python3 -c "import json; print(json.load(open('RELEASE.json'))['version'])")
           mkdir -p dist/libkafka_native-${{ matrix.plat }}
-          cp crates/kafka-service/target/release/${{ matrix.srclib }} dist/libkafka_native-${{ matrix.plat }}/${{ matrix.lib }}
+          cp "$LIB" dist/libkafka_native-${{ matrix.plat }}/${{ matrix.lib }}
           cp crates/kafka-service/include/kafka_native.h dist/libkafka_native-${{ matrix.plat }}/
           tar -czf libkafka_native-${{ matrix.plat }}.tar.gz -C dist libkafka_native-${{ matrix.plat }}
           gh release upload "$VER" libkafka_native-${{ matrix.plat }}.tar.gz --clobber || gh release create "$VER" libkafka_native-${{ matrix.plat }}.tar.gz --title "$VER" --notes "kafka-native $VER" 
