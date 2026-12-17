@@ -48,7 +48,7 @@ jobs:
             export PATH="$HOME/.cargo/bin:$PATH"
             perl -i.bak -pe "s|^kafka-native =.*|kafka-native = { path = \"../kafka-native\" }|" crates/kafka-service/Cargo.toml && (cd crates/kafka-service && cargo build --release)
             mkdir -p wheel/grpcdc wheel/dist
-            cp python/grpcdc/kafka_native.py python/grpcdc/kafka_pb.py wheel/grpcdc/
+            touch wheel/grpcdc/_kafka_native_platform.py
             cp crates/kafka-service/target/release/libkafka_service.so wheel/grpcdc/libkafka_native.so
             cp python/pyproject-kafka-native.toml wheel/pyproject.toml
             cp python/setup-kafka-native.py wheel/setup.py
@@ -86,7 +86,7 @@ jobs:
           lipo "$LIB" -verify_arch "${{ matrix.macarch }}"
           if [ -f "$LIB" ]; then echo "built $LIB"; else echo "LIB MISSING: $LIB"; find crates/kafka-service/target -name 'libkafka_service*' 2>/dev/null | head -3; fi
           mkdir -p wheel/grpcdc wheel/dist
-          cp python/grpcdc/kafka_native.py python/grpcdc/kafka_pb.py wheel/grpcdc/
+          touch wheel/grpcdc/_kafka_native_platform.py
           cp "$LIB" wheel/grpcdc/libkafka_native.dylib
           cp python/pyproject-kafka-native.toml wheel/pyproject.toml
           cp python/setup-kafka-native.py wheel/setup.py
@@ -108,7 +108,7 @@ jobs:
       - name: Assemble sdist tree (crate sources, no prebuilt lib)
         run: |
           mkdir -p wheel/grpcdc wheel/crates
-          cp python/grpcdc/kafka_native.py python/grpcdc/kafka_pb.py wheel/grpcdc/
+          touch wheel/grpcdc/_kafka_native_platform.py
           cp python/pyproject-kafka-native.toml wheel/pyproject.toml
           cp python/setup-kafka-native.py wheel/setup.py
           cp python/MANIFEST-kafka-native.in wheel/MANIFEST.in
