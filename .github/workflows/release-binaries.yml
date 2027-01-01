@@ -7,7 +7,19 @@ on: workflow_dispatch
 permissions:
   contents: write
 jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require the export tag and create the release once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(python3 -c "import json; print(json.load(open('RELEASE.json'))['version'])")
+          test "$GITHUB_REF" = "refs/tags/$VER"
+          gh release view "$VER" >/dev/null || gh release create "$VER" --verify-tag --title "$VER" --notes "kafka-native $VER"
   build:
+    needs: release
     strategy:
       fail-fast: false
       matrix:
@@ -44,5 +56,10 @@ jobs:
           mkdir -p dist/libkafka_native-${{ matrix.plat }}
           cp "$LIB" dist/libkafka_native-${{ matrix.plat }}/${{ matrix.lib }}
           cp crates/kafka-service/include/kafka_native.h dist/libkafka_native-${{ matrix.plat }}/
-          tar -czf libkafka_native-${{ matrix.plat }}.tar.gz -C dist libkafka_native-${{ matrix.plat }}
-          gh release upload "$VER" libkafka_native-${{ matrix.plat }}.tar.gz --clobber || gh release create "$VER" libkafka_native-${{ matrix.plat }}.tar.gz --title "$VER" --notes "kafka-native $VER" 
+          python3 scripts/binary-archive.py '${{ matrix.plat }}'
+          FILE=libkafka_native-${{ matrix.plat }}.tar.gz
+          if gh release download "$VER" --pattern "$FILE" --dir previous; then
+            cmp "$FILE" "previous/$FILE"
+          else
+            gh release upload "$VER" "$FILE"
+          fi
